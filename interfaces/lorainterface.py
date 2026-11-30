@@ -118,6 +118,12 @@ class LoRaInterface(Interface):
         if dio2_rfswitch:
             self.LoRa.setDio2RfSwitch(True)
 
+        # LoRaRF's receive interrupt handler stores the IRQ status first and only then fetches the buffer
+        # length and start (over SPI). Its onReceive callback runs last, so wait for it in rx_thread;
+        # otherwise rx_thread reads a stale or half-updated buffer, and the two threads share the SPI bus.
+        self._rx_done = threading.Event()
+        self.LoRa.onReceive(self._rx_done.set)
+
         self.LoRa.setLoRaPacket(self.LoRa.HEADER_EXPLICIT, 16, 255, True, False)
         self.LoRa.setSyncWord(0x12)
 
@@ -151,6 +157,10 @@ class LoRaInterface(Interface):
             # as if we'd called it without a timeout.
             while not self.LoRa.wait(timeout=0.000000001):
                 time.sleep(0.001)
+
+            # Let the interrupt handler finish (not set after a transmit, hence the timeout)
+            self._rx_done.wait(0.1)
+            self._rx_done.clear()
 
             status = self.LoRa.status()
             logger.debug(f"Status: {s[status]}")

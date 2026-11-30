@@ -152,6 +152,8 @@ class MC_Packet:
     def __init__(self):
         self.header = 0
         self.path = bytearray()
+        # Bytes per path hash. MeshCore >= 1.11 allows 1-3, encoded in the top two bits of the path length byte
+        self.hashsize = 1
         self._payload = b''
         self._computed_payload = None
 
@@ -174,7 +176,7 @@ class MC_Packet:
     @property
     def packet(self):
         if self.route == self.ROUTE_DIRECT or self.route == self.ROUTE_FLOOD:
-            packet = bytearray([self.header, self.pathlen]) + self.path + self.payload
+            packet = bytearray([self.header, self.pathlenbyte]) + self.path + self.payload
             if len(packet) > self.MAX_PACKET_PAYLOAD:
                 raise InvalidMeshcorePacket("Packet exceeds maximum payload size.")
             return packet
@@ -184,7 +186,12 @@ class MC_Packet:
     # The path length, either of the received path (for flood packets), or the remaining path (for direct packets)
     @property
     def pathlen(self):
-        return len(self.path)
+        return len(self.path) // self.hashsize
+
+    # The path length byte as it appears on the wire: hash size - 1 in the top two bits, hop count in the rest
+    @property
+    def pathlenbyte(self):
+        return ((self.hashsize - 1) << 6) | self.pathlen
 
     # The payload of the packet
     # Derived classes should set the computed payload
@@ -273,7 +280,7 @@ class MC_Packet:
         s = f"Packet class: {self.__class__.__name__}\nPacket Length: {len(self)}\n"
         s += f"Route: {self.routename}, Path Length: {self.pathlen}"
         if self.pathlen:
-            s += ", path: " + ",".join( (f"{hop:02x}" for hop in self.path[0:self.pathlen]) ) 
+            s += ", path: " + ",".join( (f"{hop:02x}" for hop in self.path) ) 
         s += "\n"
         return s
 
@@ -290,12 +297,14 @@ class MC_Incoming(MC_Packet):
         if isinstance(packet, (bytes, bytearray)):
             # Split the packet into header, path, and payload
             self.header = packet[0]
-            pathlen = packet[1]
-            if pathlen > 63 or pathlen > (len(packet)-2):
+            hashsize = (packet[1] >> 6) + 1
+            pathbytes = (packet[1] & 0x3f) * hashsize
+            if hashsize > 3 or pathbytes > (len(packet)-2):
                 raise InvalidMeshcorePacket("Path length too long")
             
-            self.path = bytearray(packet[2:2 + pathlen])
-            self._payload = packet[2 + pathlen:]
+            self.hashsize = hashsize
+            self.path = bytearray(packet[2:2 + pathbytes])
+            self._payload = packet[2 + pathbytes:]
             self.externalpayload = True
             
             # If we're a repeater, should we repeat this packet?
@@ -638,11 +647,14 @@ class MC_Path(MC_SrcDest):
 
         self.ackhash = None
         self.response = None
+        self.pathhashsize = 1
 
         if self.packetdata is not None:
-            pathlen = self.packetdata[0]
+            # Path length byte: hash size - 1 in the top two bits, hop count in the rest
+            self.pathhashsize = (self.packetdata[0] >> 6) + 1
+            pathlen = (self.packetdata[0] & 0x3f) * self.pathhashsize
             # If pathlen = 0 (direct), pathdata = []
-            self.pathdata = self.packetdata[1:1+pathlen]
+            self.pathdata = self.packetdata[1:1 + pathlen]
 
             self.extra_type = None
             # Gather up anything left after the path
@@ -843,7 +855,7 @@ class MC_Path_Out(MC_SrcDest_Out):
     * ackhash - optional ack hash for a received message
     * response - optional response to req/anonreq
     """
-    def __init__(self, src, dest, returnpath, ackhash=None, response=None):
+    def __init__(self, src, dest, returnpath, ackhash=None, response=None, hashsize=1):
         super().__init__(src, dest, self.TYPE_PATH)
         
         # Save these values in case we want to print the packet
@@ -851,7 +863,7 @@ class MC_Path_Out(MC_SrcDest_Out):
         self.ackhash = ackhash
         self.response = response
 
-        self.data = bytes([len(returnpath)]) + returnpath
+        self.data = bytes([((hashsize - 1) << 6) | (len(returnpath) // hashsize)]) + returnpath
 
         if ackhash is not None:
             self.data += bytes([self.TYPE_ACK]) + ackhash
