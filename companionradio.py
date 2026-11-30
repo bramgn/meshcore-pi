@@ -853,6 +853,20 @@ class CompanionRadio(BasicMesh):
                     await self.transmit_packet(advert)
                     response = OK
 
+            elif command == CMD_IMPORT_CONTACT:
+                # The raw advert packet of a contact (what a meshcore:// link carries): add it like a received advert
+                logger.debug(f"CMD_IMPORT_CONTACT, {len(frame) - 1} bytes")
+                try:
+                    adv = packet.MC_Incoming.convert_packet(bytes(frame[1:]), self.me, self.ids, self.channels)
+                except Exception as e:
+                    logger.warning(f"Cannot import contact: {e}")
+                    adv = None
+                if not isinstance(adv, packet.MC_Advert) or not adv.advert.validate():
+                    response = ERR(ERR_CODE_ILLEGAL_ARG)
+                else:
+                    await self.rx_advert(adv)
+                    response = OK
+
             elif command == CMD_SET_RADIO_PARAMS:
                 logger.debug(f"CMD_SET_RADIO_PARAMS, {hexlify(frame[1:]).decode()}")
 
