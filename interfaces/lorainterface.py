@@ -1,5 +1,6 @@
 
 import asyncio
+import os
 from aiotools import current_taskgroup
 import threading
 import time
@@ -128,6 +129,13 @@ class LoRaInterface(Interface):
         self.LoRa.setLoRaPacket(self.LoRa.HEADER_EXPLICIT, 16, 255, True, False)
         self.LoRa.setSyncWord(0x12)
 
+        # LED that lights up during a transmission (a name under /sys/class/leds; "" = off)
+        led = config.get("txled", "ACT")
+        self.txled = f"/sys/class/leds/{led}/brightness" if led else None
+        if self.txled and not os.access(self.txled, os.W_OK):
+            logger.info(f"TX led {led} is not writable, not using it")
+            self.txled = None
+
         self.noise_samples = deque(maxlen=20)       # recent instantaneous RSSI readings (dBm)
         self.last_rssi = 0
         self.last_snr = 0
@@ -247,6 +255,14 @@ class LoRaInterface(Interface):
 
         return 0
 
+    def set_txled(self, on):
+        if self.txled:
+            try:
+                with open(self.txled, "w") as f:
+                    f.write("1" if on else "0")
+            except OSError:
+                self.txled = None
+
     async def transmit(self, packetdata):
         logger.debug(f"Transmitting: {hexlify(packetdata).decode()}")
                 
@@ -259,6 +275,7 @@ class LoRaInterface(Interface):
             self.txpower_applied = self.txpower
             logger.info(f"TX power set to {self.txpower} dBm")
 
+        self.set_txled(True)
         self.LoRa.beginPacket()
         self.LoRa.put(packetdata)
         self.LoRa.endPacket()
@@ -274,6 +291,7 @@ class LoRaInterface(Interface):
         except TimeoutError:
             logger.debug("Transmit timed out")
     
+        self.set_txled(False)
         self.txdone.clear()
         return self.txtime
 
