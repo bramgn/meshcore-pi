@@ -283,6 +283,11 @@ class Dispatch:
             # to the airtime total
             self.airtime += max(tx_times) / 1000    # Airtime from interfaces is in ms
 
+    def set_txpower(self, dbm):
+        for i in self.interfaces:
+            if hasattr(i, "set_txpower"):
+                i.set_txpower(dbm)
+
     # Get the current radio configuration from the best interface (ie, a LoRa one, if present)
     # in order to pass it to the app
     def get_radioconfig(self):

@@ -73,6 +73,7 @@ class LoRaInterface(Interface):
         self.bw = config.get("bw")
         self.cr = config.get("cr")
         self.txpower = config.get("txpower")
+        self.txpower_applied = self.txpower      # what the chip is set to; set_txpower() changes txpower, transmit() applies it
         airtime = config.get("airtime", 10)
 
         spi = config.get("spi")
@@ -235,6 +236,12 @@ class LoRaInterface(Interface):
         self.txdone.clear()
         self.txtime = 0
 
+        if self.txpower != self.txpower_applied:     # changed by CMD_SET_RADIO_TX_POWER: apply it between packets
+            self.LoRa.setStandby(self.LoRa.STANDBY_RC)
+            self.LoRa.setTxPower(self.txpower)
+            self.txpower_applied = self.txpower
+            logger.info(f"TX power set to {self.txpower} dBm")
+
         self.LoRa.beginPacket()
         self.LoRa.put(packetdata)
         self.LoRa.endPacket()
@@ -255,8 +262,11 @@ class LoRaInterface(Interface):
 
     # Return a tuple containing frequency (kHz), bandwidth (Hz), spreading factor, coding rate,
     # tx power (dBm), maximum tx power (dBm)
+    def set_txpower(self, dbm):
+        self.txpower = max(-9, min(22, int(dbm)))     # the SX1262 range
+
     def get_radioconfig(self):
-        return (self.freq//1000, self.bw, self.sf, self.cr, self.txpower, 27)
+        return (self.freq//1000, self.bw, self.sf, self.cr, self.txpower, 22)
 
     async def start(self):
         self.eventloop = asyncio.get_running_loop()

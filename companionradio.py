@@ -835,7 +835,7 @@ class CompanionRadio(BasicMesh):
             elif command == CMD_SET_RADIO_TX_POWER:
                 logger.debug(f"CMD_SET_RADIO_TX_POWER, {hexlify(frame[1:]).decode()}")
 
-                # FIXME - don't just ignore this
+                self.dispatch.set_txpower(int.from_bytes(frame[1:5], "little", signed=True))
                 response = OK
 
 
