@@ -195,6 +195,7 @@ class CompanionRadio(BasicMesh):
         # The variables hold the public key of the target we've sent a ... request to
         self.pending_login = None       # Target we tried to log in to
         self.pending_status = None      # Target we sent a status request to
+        self.pending_binary = {}        # (pubkey, tag) -> time sent, for CMD_SEND_BINARY_REQ
         self.pending_telemetry = None   # Target we sent a telemetry request to
         self.pending_discovery = None   # Target we sent a discovery request to
         self.pending_req = None         # Target we sent a binary request to
@@ -542,6 +543,25 @@ class CompanionRadio(BasicMesh):
         return sent_resp(statusreq, struct.pack("<L", statusreq.timestamp))
 
 
+    # Generic request (status, telemetry, neighbours, ...): the app supplies the request type and its data
+    async def send_binary_req(self, pubkey, reqdata):
+        dest = self.ids.find_by_pubkey(pubkey)
+        if dest is None:
+            return ERR(ERR_CODE_NOT_FOUND)
+        if len(reqdata) < 1:
+            return ERR(ERR_CODE_UNSUPPORTED_CMD)
+
+        req = packet.MC_Req_Out(self.me, dest, reqdata[0], bytes(reqdata[1:]))
+        tag = struct.pack("<L", req.timestamp)
+
+        now = time.time()
+        self.pending_binary = {k: t for k, t in self.pending_binary.items() if now - t < 180}
+        self.pending_binary[(bytes(dest.pubkey), tag)] = now
+
+        await self.transmit_packet(req)
+        # The answer comes later as PUSH_CODE_BINARY_RESPONSE; the tag is the request timestamp
+        return sent_resp(req, tag)
+
     async def rx_response(self, packet:packet.MC_SrcDest):
         # Packet is either a MC_Response or an MC_Path. Either will contain a
         # 'response' property
@@ -550,7 +570,14 @@ class CompanionRadio(BasicMesh):
         timestamp = struct.unpack("<L", frame[0:4])[0]
         # What response is this?
         logger.debug(f"Got RESPONSE frame: {hexlify(frame).decode()}, timestamp: {timestamp} ({time.ctime(timestamp)})")
-        if self.pending_login and self.pending_login == packet.source.pubkey:
+        if (bytes(packet.source.pubkey), bytes(frame[0:4])) in self.pending_binary:
+            del self.pending_binary[(bytes(packet.source.pubkey), bytes(frame[0:4]))]
+            # PUSH_CODE_BINARY_RESPONSE, 0 (reserved), tag (4 bytes), response data
+            msg = bytes([PUSH_CODE_BINARY_RESPONSE, 0]) + bytes(frame[0:4]) + bytes(frame[4:])
+            logger.info("Sending PUSH_CODE_BINARY_RESPONSE to app")
+            await self.appinterface.tx(msg)
+
+        elif self.pending_login and self.pending_login == packet.source.pubkey:
             logger.debug("Received pending login response")
             self.pending_login = None
 
@@ -983,6 +1010,15 @@ class CompanionRadio(BasicMesh):
                     logger.debug(f"CMD_SEND_STATUS_REQ, to: {hexlify(pubkey).decode()}")
                     response = await self.send_status_req(pubkey)
 
+
+            elif command == CMD_SEND_BINARY_REQ:
+                # - device public key (32 bytes)
+                # - request type (1 byte) and its data
+                if len(frame) < 34:
+                    response = ERR(ERR_CODE_UNSUPPORTED_CMD)
+                else:
+                    logger.debug(f"CMD_SEND_BINARY_REQ, to: {hexlify(frame[1:33]).decode()}, request: {hexlify(frame[33:]).decode()}")
+                    response = await self.send_binary_req(frame[1:33], frame[33:])
 
             elif command == CMD_SEND_TRACE_PATH:
                 # Send a trace
