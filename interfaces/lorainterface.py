@@ -128,6 +128,10 @@ class LoRaInterface(Interface):
         self.LoRa.setLoRaPacket(self.LoRa.HEADER_EXPLICIT, 16, 255, True, False)
         self.LoRa.setSyncWord(0x12)
 
+        self.noise_samples = deque(maxlen=20)       # recent instantaneous RSSI readings (dBm)
+        self.last_rssi = 0
+        self.last_snr = 0
+
         self.airtime_dutycycle = airtime     # % duty cycle (default 10%)
 
         self.airtime_txtimestamp = deque([0,0,0,0,0], maxlen=5)
@@ -142,6 +146,7 @@ class LoRaInterface(Interface):
         self.LoRa.request(self.LoRa.RX_CONTINUOUS)
     
         s = ["STATUS_DEFAULT", "STATUS_TX_WAIT", "STATUS_TX_TIMEOUT", "STATUS_TX_DONE", "STATUS_RX_WAIT", "STATUS_RX_CONTINUOUS", "STATUS_RX_TIMEOUT", "STATUS_RX_DONE", "STATUS_HEADER_ERR", "STATUS_CRC_ERR", "STATUS_CAD_WAIT", "STATUS_CAD_DETECTED", "STATUS_CAD_DONE"]
+        next_noise = 0
         while True:
             # A call to LoRa.wait() without a timeout causes it to simply
             # loop reading the SX126x status until something happens (ie, a
@@ -158,6 +163,12 @@ class LoRaInterface(Interface):
             # as if we'd called it without a timeout.
             while not self.LoRa.wait(timeout=0.000000001):
                 time.sleep(0.001)
+                if time.monotonic() >= next_noise:          # idle in receive: sample the instantaneous RSSI
+                    next_noise = time.monotonic() + 0.25
+                    try:
+                        self.noise_samples.append(self.LoRa.rssiInst())
+                    except Exception:
+                        pass
 
             # Let the interrupt handler finish (not set after a transmit, hence the timeout)
             self._rx_done.wait(0.1)
@@ -176,6 +187,7 @@ class LoRaInterface(Interface):
 
                 rssi = self.LoRa.packetRssi()
                 snr = self.LoRa.snr()
+                self.last_rssi, self.last_snr = rssi, snr
 
                 self.eventloop.call_soon_threadsafe(self.rx_q.put_nowait, (data,rssi,snr))
                 logger.debug(f"Packet data, {hexlify(data).decode()}")
@@ -192,6 +204,11 @@ class LoRaInterface(Interface):
                 self.eventloop.call_soon_threadsafe(self.tx_done, self.LoRa.transmitTime())
 
             self.LoRa.request(self.LoRa.RX_CONTINUOUS)
+
+    def noise_floor(self):
+        # Median of the recent readings, so a packet that is being received does not count; None until sampled
+        samples = sorted(self.noise_samples)
+        return samples[len(samples) // 2] if samples else None
 
     # FIXME race condition here - what is the proper timeout for a transmission?
     def tx_done(self, tx_time):

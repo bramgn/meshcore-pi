@@ -72,6 +72,7 @@ CMD_GET_ADVERT_PATH = 42
 CMD_GET_TUNING_PARAMS = 43
 # NOTE: CMD range 44..49 parked, potentially for WiFi operations
 CMD_SEND_BINARY_REQ = 50
+CMD_GET_STATS = 56
 CMD_FACTORY_RESET = 51
 CMD_SEND_PATH_DISCOVERY_REQ = 52
 # 53?
@@ -91,6 +92,7 @@ RESP_CODE_CHANNEL_MSG_RECV = 8  # a reply to CMD_SYNC_NEXT_MESSAGE (ver < 3)
 RESP_CODE_CURR_TIME = 9  # a reply to CMD_GET_DEVICE_TIME
 RESP_CODE_NO_MORE_MESSAGES = 10  # a reply to CMD_SYNC_NEXT_MESSAGE
 RESP_CODE_EXPORT_CONTACT = 11
+RESP_CODE_STATS = 24
 RESP_CODE_BATTERY_VOLTAGE = 12  # a reply to CMD_GET_BATTERY_VOLTAGE
 RESP_CODE_DEVICE_INFO = 13  # a reply to CMD_DEVICE_QUERY
 RESP_CODE_PRIVATE_KEY = 14  # a reply to CMD_EXPORT_PRIVATE_KEY
@@ -1079,6 +1081,17 @@ class CompanionRadio(BasicMesh):
                 await self.transmit_packet(control)
 
                 response = OK
+
+            elif command == CMD_GET_STATS and len(frame) >= 2 and frame[1] == 1:
+                # Radio statistics: noise floor (dBm), last rssi, last snr (x4), tx/rx airtime (not tracked)
+                lora = next((i for i in self.dispatch.interfaces if hasattr(i, 'noise_floor')), None)
+                noise = lora.noise_floor() if lora else None
+                if noise is None:
+                    response = ERR(ERR_CODE_NOT_FOUND)
+                else:
+                    response = struct.pack("<BBhbbII", RESP_CODE_STATS, 1, int(round(noise)),
+                                           max(-128, min(127, int(lora.last_rssi))),
+                                           max(-128, min(127, int(lora.last_snr * 4))), 0, 0)
 
             else:
                 logger.warning(f"Unknown command: {command}")
