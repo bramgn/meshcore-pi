@@ -961,10 +961,10 @@ class MC_Ack(MC_Incoming):
         """
         Scan the packet for information.
         """
-        # Ack hashes are 4 bytes
-        if len(self._payload) != 4:
-            raise InvalidMeshcorePacket("Ack packet payload is not 4 bytes")
-        self.ackhash = bytes(self._payload)
+        # Ack hashes are 4 bytes; newer MeshCore firmware appends extra bytes, which we ignore
+        if len(self._payload) < 4:
+            raise InvalidMeshcorePacket("Ack packet payload is less than 4 bytes")
+        self.ackhash = bytes(self._payload[:4])
 
     def __str__(self):
         return super().__str__() + f"Ackhash: {hexlify(self.ackhash).decode()}\n"
