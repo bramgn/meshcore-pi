@@ -126,6 +126,12 @@ class LoRaInterface(Interface):
         self._rx_done = threading.Event()
         self.LoRa.onReceive(self._rx_done.set)
 
+        # The LoRaRF object keeps its buffer position and payload length in attributes that transmit() (event loop
+        # thread) and rx_thread both change, and both use the SPI bus. A transmit that began while rx_thread was
+        # still reading a received packet (typically an ACK arriving while our own ACK was being sent) left rx_thread
+        # with the start of the outgoing packet instead of the received one. Hold this lock for every use of the chip.
+        self._radio_lock = threading.RLock()
+
         self.LoRa.setLoRaPacket(self.LoRa.HEADER_EXPLICIT, 16, 255, True, False)
         self.LoRa.setSyncWord(0x12)
 
@@ -178,40 +184,41 @@ class LoRaInterface(Interface):
                     except Exception:
                         pass
 
-            # Let the interrupt handler finish (not set after a transmit, hence the timeout)
-            self._rx_done.wait(0.1)
-            self._rx_done.clear()
+            with self._radio_lock:
+                # Let the interrupt handler finish (not set after a transmit, hence the timeout)
+                self._rx_done.wait(0.1)
+                self._rx_done.clear()
 
-            status = self.LoRa.status()
-            logger.debug(f"Status: {s[status]}")
+                status = self.LoRa.status()
+                logger.debug(f"Status: {s[status]}")
 
-            if status == self.LoRa.STATUS_RX_DONE:
-                logger.debug(f"Packet received, {self.LoRa.available()} bytes")
+                if status == self.LoRa.STATUS_RX_DONE:
+                    logger.debug(f"Packet received, {self.LoRa.available()} bytes")
 
-                data = bytearray()
+                    data = bytearray()
 
-                while self.LoRa.available():
-                    data.append(self.LoRa.read())
+                    while self.LoRa.available():
+                        data.append(self.LoRa.read())
 
-                rssi = self.LoRa.packetRssi()
-                snr = self.LoRa.snr()
-                self.last_rssi, self.last_snr = rssi, snr
+                    rssi = self.LoRa.packetRssi()
+                    snr = self.LoRa.snr()
+                    self.last_rssi, self.last_snr = rssi, snr
 
-                self.eventloop.call_soon_threadsafe(self.rx_q.put_nowait, (data,rssi,snr))
-                logger.debug(f"Packet data, {hexlify(data).decode()}")
-                continue
+                    self.eventloop.call_soon_threadsafe(self.rx_q.put_nowait, (data,rssi,snr))
+                    logger.debug(f"Packet data, {hexlify(data).decode()}")
+                    continue
 
-            elif status == self.LoRa.STATUS_CRC_ERR:
-                logger.info("RX packet CRC error")
-                continue
-            elif status == self.LoRa.STATUS_HEADER_ERR:
-                logger.info("RX packet header error")
-                continue
+                elif status == self.LoRa.STATUS_CRC_ERR:
+                    logger.info("RX packet CRC error")
+                    continue
+                elif status == self.LoRa.STATUS_HEADER_ERR:
+                    logger.info("RX packet header error")
+                    continue
 
-            elif status == self.LoRa.STATUS_TX_DONE:
-                self.eventloop.call_soon_threadsafe(self.tx_done, self.LoRa.transmitTime())
+                elif status == self.LoRa.STATUS_TX_DONE:
+                    self.eventloop.call_soon_threadsafe(self.tx_done, self.LoRa.transmitTime())
 
-            self.LoRa.request(self.LoRa.RX_CONTINUOUS)
+                self.LoRa.request(self.LoRa.RX_CONTINUOUS)
 
     def noise_floor(self):
         # Median of the recent readings, so a packet that is being received does not count; None until sampled
@@ -269,16 +276,26 @@ class LoRaInterface(Interface):
         self.txdone.clear()
         self.txtime = 0
 
-        if self.txpower != self.txpower_applied:     # changed by CMD_SET_RADIO_TX_POWER: apply it between packets
-            self.LoRa.setStandby(self.LoRa.STANDBY_RC)
-            self.LoRa.setTxPower(self.txpower)
-            self.txpower_applied = self.txpower
-            logger.info(f"TX power set to {self.txpower} dBm")
-
-        self.set_txled(True)
-        self.LoRa.beginPacket()
-        self.LoRa.put(packetdata)
-        self.LoRa.endPacket()
+        # Wait until rx_thread is not busy with the chip and has no received packet waiting to be read
+        deadline = time.monotonic() + 1
+        while True:
+            if self._radio_lock.acquire(blocking=False):
+                if not self.LoRa._statusIrq or time.monotonic() > deadline:
+                    break
+                self._radio_lock.release()
+            await asyncio.sleep(0.003)
+        try:
+            if self.txpower != self.txpower_applied:     # changed by CMD_SET_RADIO_TX_POWER: apply it between packets
+                self.LoRa.setStandby(self.LoRa.STANDBY_RC)
+                self.LoRa.setTxPower(self.txpower)
+                self.txpower_applied = self.txpower
+                logger.info(f"TX power set to {self.txpower} dBm")
+            self.set_txled(True)
+            self.LoRa.beginPacket()
+            self.LoRa.put(packetdata)
+            self.LoRa.endPacket()
+        finally:
+            self._radio_lock.release()
 
         try:
             await asyncio.wait_for(self.txdone.wait(), 5)
