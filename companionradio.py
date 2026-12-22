@@ -2,6 +2,8 @@
 # Pretends to be a companion radio
 
 import asyncio
+import os
+import signal
 from aiotools import current_taskgroup
 
 import struct
@@ -10,10 +12,10 @@ from random import randbytes
 from binascii import unhexlify, hexlify
 
 import packet
-from identity import AdvertType
+from identity import AdvertType, AdvertData, Identity
 import groupchannel
 from exceptions import *
-from misc import pad, pathstr, validate_latlon
+from misc import pad, pathstr, validate_latlon, valid_radio_params, save_radio_override, RADIO_OVERRIDE_FILE
 from basicmesh import BasicMesh
 
 
@@ -25,7 +27,7 @@ logger = logging.getLogger(__name__)
 FIRMWARE_VER_CODE = 8
 
 FIRMWARE_BUILD_DATE = "9 May 2025"
-FIRMWARE_VERSION = "v1.10.0"
+FIRMWARE_VERSION = "v1.14.0"
 
 CMD_APP_START = 1
 CMD_SEND_TXT_MSG = 2
@@ -398,6 +400,10 @@ class CompanionRadio(BasicMesh):
         #   lat (4 bytes, int32, millionths; optional)
         #   lon (4 bytes, int32, millionths; optional)
 
+        if len(contactdata) < 35 + 36:
+            logger.error("CMD_ADD_UPDATE_CONTACT: data too short")
+            return ERR(ERR_CODE_ILLEGAL_ARG)
+
         pubkey = contactdata[0:32]
         type = contactdata[32]
         flags = contactdata[33]
@@ -413,20 +419,45 @@ class CompanionRadio(BasicMesh):
             path = contactdata[35:35+pathlen]
 
         rest = contactdata[35+pathlen:]
-        name = rest[0:32].rstrip(b'\x00')
+        if len(rest) < 36:
+            logger.error("CMD_ADD_UPDATE_CONTACT: data too short for the path length")
+            return ERR(ERR_CODE_ILLEGAL_ARG)
+        name = rest[0:32].split(b'\x00')[0]
         last_advert_time = struct.unpack("<L", rest[32:36])[0]
 
+        latlon = None
         if len(rest) >= 44:
-            lat = struct.unpack("<l", rest[36:40])[0] / 1000000.0
-            lon = struct.unpack("<l", rest[40:44])[0] / 1000000.0
-            latlon = (lat, lon)
+            lat_raw, lon_raw = struct.unpack("<ll", rest[36:44])
+            if lat_raw or lon_raw:
+                latlon = (lat_raw / 1000000.0, lon_raw / 1000000.0)
 
         contact = self.ids.find_by_pubkey(pubkey)
         if contact is None:
-            # New contact
-            logger.error(f"Contact {hexlify(pubkey).decode()} not found")
-            return ERR(ERR_CODE_NOT_FOUND)
-            # FIXME, need to add contacts
+            # New contact, eg a node found with "Discover Nodes" in the app: its advert never reached us, so
+            # rebuild one from what the app sends. The signature is not checked on stored contacts, so it is left empty.
+            if len(pubkey) != 32:
+                return ERR(ERR_CODE_ILLEGAL_ARG)
+            # A node found with "Discover Nodes" is known by its key only: the app then sends an empty name and time 0
+            if not name:
+                try:
+                    kind = AdvertType(type & 0x0f).name.title()
+                except ValueError:
+                    kind = 'Node'
+                name = f"{kind} {hexlify(pubkey[:2]).decode()}".encode()
+            if not last_advert_time:
+                last_advert_time = int(time.time())
+            advert = bytes([(type & 0x0f) | 0x80 | (0x10 if latlon else 0)])
+            if latlon:
+                advert += struct.pack("<ll", round(latlon[0] * 1000000), round(latlon[1] * 1000000))
+            advert += name
+            try:
+                new_id = Identity(AdvertData(pubkey + struct.pack("<L", last_advert_time) + bytes(64) + advert), path)
+            except InvalidMeshcorePacket as e:
+                logger.error(f"CMD_ADD_UPDATE_CONTACT: not a valid contact ({e})")
+                return ERR(ERR_CODE_ILLEGAL_ARG)
+            new_id.create_shared_secret(self.me.private_key)
+            self.ids.add_identity(new_id)
+            logger.info(f"Added contact {new_id.name} ({hexlify(pubkey).decode()})")
         else:
             # Update existing contact
             # This command is used for various things, including updating the path for a contact,
@@ -872,8 +903,27 @@ class CompanionRadio(BasicMesh):
             elif command == CMD_SET_RADIO_PARAMS:
                 logger.debug(f"CMD_SET_RADIO_PARAMS, {hexlify(frame[1:]).decode()}")
 
-                # FIXME - don't just ignore this
-                response = OK
+                # freq (uint32, kHz), bandwidth (uint32, Hz), sf (uint8), cr (uint8) [, repeat mode (v9+, ignored)]
+                if len(frame) < 11:
+                    response = ERR(ERR_CODE_ILLEGAL_ARG)
+                else:
+                    freq_khz, bw, sf, cr = struct.unpack("<LLBB", frame[1:11])
+                    if not valid_radio_params(freq_khz * 1000, bw, sf, cr):
+                        logger.error(f"CMD_SET_RADIO_PARAMS: not valid: {freq_khz} kHz, BW {bw}, SF {sf}, CR {cr}")
+                        response = ERR(ERR_CODE_ILLEGAL_ARG)
+                    elif (freq_khz, bw, sf, cr) == tuple(self.dispatch.get_radioconfig()[:4]):
+                        response = OK                   # nothing changes
+                    else:
+                        try:
+                            save_radio_override(freq_khz * 1000, bw, sf, cr)
+                        except OSError as e:
+                            logger.error(f"CMD_SET_RADIO_PARAMS: could not save {RADIO_OVERRIDE_FILE}: {e}")
+                            response = ERR(ERR_CODE_FILE_IO_ERROR)
+                        else:
+                            logger.info(f"Radio set to {freq_khz/1000:g} MHz, BW {bw/1000:g} kHz, SF {sf}, CR {cr}: restarting to apply")
+                            # the chip is set up at start-up: answer the app, then stop; whoever runs us starts us again
+                            asyncio.get_running_loop().call_later(1.0, os.kill, os.getpid(), signal.SIGTERM)
+                            response = OK
 
             elif command == CMD_SET_RADIO_TX_POWER:
                 logger.debug(f"CMD_SET_RADIO_TX_POWER, {hexlify(frame[1:]).decode()}")

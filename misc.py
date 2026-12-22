@@ -1,6 +1,8 @@
 
 # Handy functions that don't really fit anywhere else
 import asyncio
+import json
+import os
 import time
 
 _unique_time = 0
@@ -200,3 +202,34 @@ def fletcher16(data):
         sum2 = (sum2 + sum1) % 255
 
     return (sum2 << 8) | sum1
+
+
+# Radio settings set from the app (CMD_SET_RADIO_PARAMS) are kept in radio.json in the working directory, apart from the
+# config file (which can hold the private key). At start-up they win over the config file; delete the file to go back.
+RADIO_OVERRIDE_FILE = "radio.json"
+LORA_BANDWIDTHS = (7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000)
+
+
+def valid_radio_params(freq_hz, bw_hz, sf, cr):
+    """The SX1262 can do 150-960 MHz, SF 5-12, coding rate 4/5 to 4/8, and these bandwidths."""
+    return (150_000_000 <= freq_hz <= 960_000_000 and bw_hz in LORA_BANDWIDTHS
+            and 5 <= sf <= 12 and 5 <= cr <= 8)
+
+
+def save_radio_override(freq_hz, bw_hz, sf, cr, path=RADIO_OVERRIDE_FILE):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"frequency": freq_hz, "bw": bw_hz, "sf": sf, "cr": cr}, f)
+    os.replace(tmp, path)
+
+
+def load_radio_override(path=RADIO_OVERRIDE_FILE):
+    """Return {frequency, bw, sf, cr} saved from the app, or {} (no file, or not valid)."""
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        if valid_radio_params(d["frequency"], d["bw"], d["sf"], d["cr"]):
+            return {k: int(d[k]) for k in ("frequency", "bw", "sf", "cr")}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}

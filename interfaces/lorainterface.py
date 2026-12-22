@@ -9,6 +9,7 @@ from collections import deque
 
 from .interface import Interface
 from configuration import ConfigView, get_config
+from misc import load_radio_override, RADIO_OVERRIDE_FILE
 
 from LoRaRF import SX126x
 
@@ -73,6 +74,10 @@ class LoRaInterface(Interface):
         self.sf = config.get("sf")
         self.bw = config.get("bw")
         self.cr = config.get("cr")
+        saved = load_radio_override()
+        if saved:
+            logger.info(f"Radio settings from the app ({RADIO_OVERRIDE_FILE}) replace the config file: {saved}")
+            self.freq, self.bw, self.sf, self.cr = saved["frequency"], saved["bw"], saved["sf"], saved["cr"]
         self.txpower = config.get("txpower")
         self.txpower_applied = self.txpower      # what the chip is set to; set_txpower() changes txpower, transmit() applies it
         airtime = config.get("airtime", 10)
