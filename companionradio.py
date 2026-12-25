@@ -15,7 +15,7 @@ import packet
 from identity import AdvertType, AdvertData, Identity
 import groupchannel
 from exceptions import *
-from misc import pad, pathstr, validate_latlon, valid_radio_params, save_radio_override, RADIO_OVERRIDE_FILE
+from misc import pad, pathstr, validate_latlon, valid_radio_params, save_radio_override, RADIO_OVERRIDE_FILE, unique_time
 from basicmesh import BasicMesh
 
 
@@ -74,6 +74,7 @@ CMD_GET_ADVERT_PATH = 42
 CMD_GET_TUNING_PARAMS = 43
 # NOTE: CMD range 44..49 parked, potentially for WiFi operations
 CMD_SEND_BINARY_REQ = 50
+CMD_SEND_ANON_REQ = 57
 CMD_GET_STATS = 56
 CMD_FACTORY_RESET = 51
 CMD_SEND_PATH_DISCOVERY_REQ = 52
@@ -595,6 +596,26 @@ class CompanionRadio(BasicMesh):
         # The answer comes later as PUSH_CODE_BINARY_RESPONSE; the tag is the request timestamp
         return sent_resp(req, tag)
 
+    async def send_anon_req(self, pubkey, reqdata):
+        """Owner info, regions, clock: an anonymous request (type byte and reply path), answered like a binary one."""
+        dest = self.ids.find_by_pubkey(pubkey)
+        if dest is None:
+            return ERR(ERR_CODE_NOT_FOUND)
+        if len(reqdata) < 1:
+            return ERR(ERR_CODE_UNSUPPORTED_CMD)
+
+        timestamp = unique_time()
+        # the body is laid out like a login, with the request in the place of the password
+        req = packet.MC_AnonReq_Out(self.me, dest, bytes(reqdata), timestamp=timestamp)
+        tag = struct.pack("<L", timestamp)
+
+        now = time.time()
+        self.pending_binary = {k: t for k, t in self.pending_binary.items() if now - t < 180}
+        self.pending_binary[(bytes(dest.pubkey), tag)] = now
+
+        await self.transmit_packet(req)
+        return sent_resp(req, tag)
+
     async def rx_response(self, packet:packet.MC_SrcDest):
         # Packet is either a MC_Response or an MC_Path. Either will contain a
         # 'response' property
@@ -1085,6 +1106,15 @@ class CompanionRadio(BasicMesh):
                 else:
                     logger.debug(f"CMD_SEND_BINARY_REQ, to: {hexlify(frame[1:33]).decode()}, request: {hexlify(frame[33:]).decode()}")
                     response = await self.send_binary_req(frame[1:33], frame[33:])
+
+            elif command == CMD_SEND_ANON_REQ:
+                # - device public key (32 bytes)
+                # - request type (1 byte) and the reply path
+                if len(frame) < 34:
+                    response = ERR(ERR_CODE_UNSUPPORTED_CMD)
+                else:
+                    logger.debug(f"CMD_SEND_ANON_REQ, to: {hexlify(frame[1:33]).decode()}, request: {hexlify(frame[33:]).decode()}")
+                    response = await self.send_anon_req(frame[1:33], frame[33:])
 
             elif command == CMD_SEND_TRACE_PATH:
                 # Send a trace

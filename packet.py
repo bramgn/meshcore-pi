@@ -1207,10 +1207,11 @@ class MC_AnonReq_Out(MC_Outgoing):
         password - can be blank
         since - optional, if logging into room server
     """
-    def __init__(self, src, dest, password, since=None):
+    def __init__(self, src, dest, password, since=None, timestamp=None):
 
         # Path to destination is taken from the destination Identity
         super().__init__(self.TYPE_ANON_REQ, dest.path)
+        self.timestamp = timestamp          # given when the caller needs it, to match the answer
         self.src = src
         self.srchash = src.hash
         self.destination = dest
@@ -1229,10 +1230,11 @@ class MC_AnonReq_Out(MC_Outgoing):
 
     def plaintext_data(self):
         # Timestamp, sync timestamp (messages since; if present), password
+        timestamp = self.timestamp if self.timestamp is not None else unique_time()
         if self.since is None:
-            return struct.pack("<L", unique_time()) + self.password
+            return struct.pack("<L", timestamp) + self.password
 
-        return struct.pack("<LL", unique_time(), self.since) + self.password
+        return struct.pack("<LL", timestamp, self.since) + self.password
 
     def __str__(self):
         s = super().__str__()
