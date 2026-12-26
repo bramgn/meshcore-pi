@@ -233,3 +233,18 @@ def load_radio_override(path=RADIO_OVERRIDE_FILE):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return {}
+
+
+def log_hex(frame):
+    """A companion frame as hex for the log, without the passwords and keys that some of them carry."""
+    if frame[:1] == b'\x1a':                       # login: command, public key, password
+        return bytes(frame[:33]).hex() + ' (password hidden)'
+    if frame[:1] == b'\x18' or b'password' in bytes(frame).lower():   # private key import, "password ..." commands
+        return bytes(frame[:1]).hex() + ' (hidden: password or key)'
+    return bytes(frame).hex()
+
+
+def log_text(message):
+    """A text message for the log; a command or answer about a password stays out."""
+    text = bytes(message).decode(errors='replace')
+    return '(hidden: password)' if 'password' in text.lower() else text

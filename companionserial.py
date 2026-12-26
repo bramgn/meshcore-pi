@@ -1,3 +1,4 @@
+from misc import log_hex
 import asyncio
 
 import serial_asyncio
@@ -92,7 +93,7 @@ class CompanionInterface(BaseCompanionInterface):
             logger.debug("Not connected to app via serial port, not sending frame")
             return
 
-        logger.debug(f"Sending frame: {hexlify(frame).decode()} (len: {len(frame)})")
+        logger.debug(f"Sending frame: {log_hex(frame)} (len: {len(frame)})")
         framelength = struct.pack("<H", len(frame))
 
         self._writer.write(b'>')

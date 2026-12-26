@@ -15,7 +15,7 @@ import packet
 from identity import AdvertType, AdvertData, Identity
 import groupchannel
 from exceptions import *
-from misc import pad, pathstr, validate_latlon, valid_radio_params, save_radio_override, RADIO_OVERRIDE_FILE, unique_time
+from misc import pad, pathstr, validate_latlon, valid_radio_params, save_radio_override, RADIO_OVERRIDE_FILE, unique_time, log_hex, log_text
 from basicmesh import BasicMesh
 
 
@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 # ------------ Frame Protocol --------------
 
-FIRMWARE_VER_CODE = 8
+FIRMWARE_VER_CODE = 10          # that of the official firmware 1.14, whose version string we report
 
 FIRMWARE_BUILD_DATE = "9 May 2025"
 FIRMWARE_VERSION = "v1.14.0"
@@ -75,6 +75,7 @@ CMD_GET_TUNING_PARAMS = 43
 # NOTE: CMD range 44..49 parked, potentially for WiFi operations
 CMD_SEND_BINARY_REQ = 50
 CMD_SEND_ANON_REQ = 57
+CMD_GET_AUTOADD_CONFIG = 59
 CMD_GET_STATS = 56
 CMD_FACTORY_RESET = 51
 CMD_SEND_PATH_DISCOVERY_REQ = 52
@@ -97,6 +98,7 @@ RESP_CODE_NO_MORE_MESSAGES = 10  # a reply to CMD_SYNC_NEXT_MESSAGE
 RESP_CODE_EXPORT_CONTACT = 11
 RESP_CODE_STATS = 24
 RESP_CODE_BATTERY_VOLTAGE = 12  # a reply to CMD_GET_BATTERY_VOLTAGE
+RESP_CODE_AUTOADD_CONFIG = 25
 RESP_CODE_DEVICE_INFO = 13  # a reply to CMD_DEVICE_QUERY
 RESP_CODE_PRIVATE_KEY = 14  # a reply to CMD_EXPORT_PRIVATE_KEY
 RESP_CODE_DISABLED = 15
@@ -754,7 +756,7 @@ class CompanionRadio(BasicMesh):
 
             command = frame[0]
 
-            logger.debug(f"Command received: {command}, frame = {hexlify(frame).decode()}, length = {len(frame )}")
+            logger.debug(f"Command received: {command}, frame = {log_hex(frame)}, length = {len(frame )}")
 
             if command == CMD_APP_START:
                 logger.debug("CMD_APP_START")
@@ -795,7 +797,7 @@ class CompanionRadio(BasicMesh):
                 # Message to send (160 bytes max)
                 message = frame[13:]
 
-                logger.info(f"Sending text message to {hexlify(pubkey_prefix).decode()}, type {txt_type}, attempt {attempt}, timestamp {time.ctime(timestamp)}, message: {message.decode(errors='replace')}")
+                logger.info(f"Sending text message to {hexlify(pubkey_prefix).decode()}, type {txt_type}, attempt {attempt}, timestamp {time.ctime(timestamp)}, message: {log_text(message)}")
 
                 response = await self.send_txt(txt_type, attempt, timestamp, pubkey_prefix, message)
 
@@ -1021,6 +1023,7 @@ class CompanionRadio(BasicMesh):
                 response = struct.pack("<BBBBL", RESP_CODE_DEVICE_INFO, FIRMWARE_VER_CODE, 255, len(self.channels), 123456)
 
                 response += pad(FIRMWARE_BUILD_DATE, 12) + pad("Python Companion", 40) + pad(FIRMWARE_VERSION, 20)
+                response += bytes([0, 0])     # client repeat (version 9) and path hash mode (version 10): both off
 
             elif command == CMD_GET_BATTERY_VOLTAGE:
                 # Respond with fake battery voltage
@@ -1083,7 +1086,7 @@ class CompanionRadio(BasicMesh):
                 else:
                     pubkey = frame[1:33]
                     password = frame[33:]
-                    logger.debug(f"CMD_SEND_LOGIN, to: {hexlify(pubkey).decode()} with password: {password.decode(errors='replace')}")
+                    logger.debug(f"CMD_SEND_LOGIN, to: {hexlify(pubkey).decode()}")
                     response = await self.send_login(pubkey, password)
 
             elif command == CMD_SEND_STATUS_REQ:
@@ -1115,6 +1118,13 @@ class CompanionRadio(BasicMesh):
                 else:
                     logger.debug(f"CMD_SEND_ANON_REQ, to: {hexlify(frame[1:33]).decode()}, request: {hexlify(frame[33:]).decode()}")
                     response = await self.send_anon_req(frame[1:33], frame[33:])
+
+            elif command == CMD_GET_DEVICE_TIME:
+                response = struct.pack("<BL", RESP_CODE_CURR_TIME, int(time.time()))
+
+            elif command == CMD_GET_AUTOADD_CONFIG:
+                # every type of contact is added (chat, repeater, room, sensor), with no limit on hops
+                response = bytes([RESP_CODE_AUTOADD_CONFIG, 0x1e, 0])
 
             elif command == CMD_SEND_TRACE_PATH:
                 # Send a trace

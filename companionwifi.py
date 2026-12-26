@@ -1,3 +1,4 @@
+from misc import log_hex
 import asyncio
 
 from binascii import hexlify
@@ -117,10 +118,10 @@ class CompanionInterface(BaseCompanionInterface):
 
     async def tx(self, frame):
         if self._writer is None:
-            logger.debug(f"Unable to send frame, client is disconnected: {hexlify(frame).decode()} (len: {len(frame)})")
+            logger.debug(f"Unable to send frame, client is disconnected: {log_hex(frame)} (len: {len(frame)})")
             return
         
-        logger.debug(f"Sending frame: {hexlify(frame).decode()} (len: {len(frame)})")
+        logger.debug(f"Sending frame: {log_hex(frame)} (len: {len(frame)})")
         framelength = struct.pack("<H", len(frame))
         
         try:
